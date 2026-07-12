@@ -1686,8 +1686,14 @@ export function renderModelPrice(opts) {
     const completionRatioPrice = modelRatio * 2.0 * completionRatio;
     const cacheRatioPrice = modelRatio * 2.0 * cacheRatio;
     const imageRatioPrice = modelRatio * 2.0 * imageRatio;
+    // When CacheTokens > inputTokens, upstream is Claude-semantic (input_tokens
+    // is text-only, excluding cache). In that case inputTokens is already
+    // non-cached, so the "non-cache input" is just inputTokens (not negative).
+    const nonCacheInputTokens = cacheTokens > inputTokens
+        ? inputTokens
+        : inputTokens - cacheTokens;
     let effectiveInputTokens =
-        inputTokens - cacheTokens + cacheTokens * cacheRatio;
+        nonCacheInputTokens + cacheTokens * cacheRatio;
     if (image && imageOutputTokens > 0) {
       effectiveInputTokens =
           inputTokens - imageOutputTokens + imageOutputTokens * imageRatio;
@@ -1719,7 +1725,7 @@ export function renderModelPrice(opts) {
       inputDesc = buildBillingText(
           '(输入 {{nonCacheInput}} tokens / 1M tokens * {{symbol}}{{price}} + 缓存 {{cacheInput}} tokens / 1M tokens * {{symbol}}{{cachePrice}}',
           {
-            nonCacheInput: inputTokens - cacheTokens,
+            nonCacheInput: nonCacheInputTokens,
             cacheInput: cacheTokens,
             symbol,
             price: formatBillingDisplayPrice(inputRatioPrice, rate),
@@ -1904,7 +1910,9 @@ export function renderModelPrice(opts) {
           : null;
 
   const textInputTokens = Math.max(
-      inputTokens - cacheTokens - audioInputTokens,
+      cacheTokens > inputTokens
+          ? inputTokens - audioInputTokens
+          : inputTokens - cacheTokens - audioInputTokens,
       0,
   );
   const imageInputTokens =
@@ -2496,8 +2504,11 @@ export function renderAudioModelPrice(opts) {
 
     const inputRatioPrice = modelRatio * 2.0;
     const completionRatioPrice = modelRatio * 2.0 * completionRatio;
+    const nonCacheInputForAudio = cacheTokens > inputTokens
+        ? inputTokens
+        : inputTokens - cacheTokens;
     const textPrice =
-        ((inputTokens - cacheTokens + cacheTokens * cacheRatio) / 1000000) *
+        ((nonCacheInputForAudio + cacheTokens * cacheRatio) / 1000000) *
         inputRatioPrice *
         groupRatio +
         (completionTokens / 1000000) * completionRatioPrice * groupRatio;
@@ -2590,8 +2601,15 @@ export function renderAudioModelPrice(opts) {
   const inputRatioPrice = modelRatio * 2.0;
   const completionRatioPrice = modelRatio * 2.0 * completionRatioValue;
 
+  // Claude-semantic upstream: inputTokens is text-only (excludes cache).
+  // OpenAI-semantic upstream: inputTokens is total (includes cache).
+  // Detect by comparing magnitudes to avoid negative non-cache input.
+  const isClaudeSemantic = cacheTokens > inputTokens;
+  const nonCacheInputTokens = isClaudeSemantic
+      ? inputTokens
+      : inputTokens - cacheTokens;
   const effectiveInputTokens =
-      inputTokens - cacheTokens + cacheTokens * cacheRatioValue;
+      nonCacheInputTokens + cacheTokens * cacheRatioValue;
 
   const textPrice =
       (effectiveInputTokens / 1000000) * inputRatioPrice * groupRatio +
@@ -2627,12 +2645,12 @@ export function renderAudioModelPrice(opts) {
     buildBillingText(
         '普通输入：{{tokens}} / 1M * 模型倍率 {{modelRatio}} * {{ratioType}} {{ratio}} = {{amount}}',
         {
-          tokens: Math.max(inputTokens - cacheTokens, 0),
+          tokens: Math.max(nonCacheInputTokens, 0),
           modelRatio: modelRatioValue,
           ratioType: ratioLabel,
           ratio: groupRatio,
           amount: renderDisplayAmountFromUsd(
-              (Math.max(inputTokens - cacheTokens, 0) / 1000000) *
+              (Math.max(nonCacheInputTokens, 0) / 1000000) *
               inputRatioPrice *
               groupRatio,
           ),

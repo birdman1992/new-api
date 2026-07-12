@@ -197,7 +197,13 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		summary.IsClaudeUsageSemantic
 
 	if isOpenRouterClaudeBilling {
-		summary.PromptTokens -= summary.CacheTokens
+		// Only subtract cache read/creation when PromptTokens is the total input
+		// (OpenAI semantic). If PromptTokens is already text-only (Claude semantic,
+		// where input_tokens excludes cache), subtracting would produce a negative
+		// value that gets logged and billed incorrectly.
+		if summary.PromptTokens >= summary.CacheTokens {
+			summary.PromptTokens -= summary.CacheTokens
+		}
 		isUsingCustomSettings := relayInfo.PriceData.UsePrice || hasCustomModelRatio(summary.ModelName, relayInfo.PriceData.ModelRatio)
 		if summary.CacheCreationTokens == 0 && relayInfo.PriceData.CacheCreationRatio != 1 && usage.Cost != 0 && !isUsingCustomSettings {
 			maybeCacheCreationTokens := CalcOpenRouterCacheCreateTokens(*usage, relayInfo.PriceData)
@@ -205,7 +211,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 				summary.CacheCreationTokens = maybeCacheCreationTokens
 			}
 		}
-		summary.PromptTokens -= summary.CacheCreationTokens
+		if summary.PromptTokens >= summary.CacheCreationTokens {
+			summary.PromptTokens -= summary.CacheCreationTokens
+		}
 	}
 
 	dPromptTokens := decimal.NewFromInt(int64(summary.PromptTokens))
@@ -234,7 +242,15 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 		var cachedTokensWithRatio decimal.Decimal
 		if !dCacheTokens.IsZero() {
-			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+			// When the upstream reports Claude-semantic usage (input_tokens is text-only,
+			// excluding cache read), PromptTokens is already non-cached and must NOT be
+			// reduced by CacheTokens. Detect this by comparing magnitudes: if CacheTokens
+			// exceeds PromptTokens, the upstream cannot be OpenAI-semantic (where
+			// prompt_tokens is the total including cache). Treat it as Claude-semantic
+			// to avoid producing a negative baseTokens.
+			isClaudeSemanticInput := summary.IsClaudeUsageSemantic || legacyClaudeDerived ||
+				summary.CacheTokens > summary.PromptTokens
+			if !isClaudeSemanticInput {
 				baseTokens = baseTokens.Sub(dCacheTokens)
 			}
 			cachedTokensWithRatio = dCacheTokens.Mul(dCacheRatio)
@@ -243,7 +259,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		var cachedCreationTokensWithRatio decimal.Decimal
 		hasSplitCacheCreationTokens := summary.CacheCreationTokens5m > 0 || summary.CacheCreationTokens1h > 0
 		if !dCachedCreationTokens.IsZero() || hasSplitCacheCreationTokens {
-			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+			isClaudeSemanticInput := summary.IsClaudeUsageSemantic || legacyClaudeDerived ||
+				summary.CacheTokens > summary.PromptTokens
+			if !isClaudeSemanticInput {
 				baseTokens = baseTokens.Sub(dCachedCreationTokens)
 				cachedCreationTokensWithRatio = dCachedCreationTokens.Mul(dCacheCreationRatio)
 			} else {
